@@ -97,7 +97,7 @@ fn execute(options : Options) -> Int32 raise {
       totals.contains(category) else {
       fail("invalid or duplicate manifest path/category: " + path)
     }
-    seen.add(path)
+    seen.insert(path)
     guard @schema.parse(@fs.read_file_to_string(root + "/" + path))
       is Array(groups) else {
       fail("fixture is not a group array: " + path)

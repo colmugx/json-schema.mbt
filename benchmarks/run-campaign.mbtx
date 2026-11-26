@@ -13,7 +13,7 @@ fn command_label(name : String, program : String, args : Array[String]) -> Strin
 
 async fn invoke(name : String, program : String, args : Array[String], limit : Int) -> Int {
   let base = "benchmark-results/logs/" + name
-  @fs.write_string_to_file(base + ".command.json", ({ "program": program, "args": args.to_json() } : Json).stringify())
+  @fs.write_string_to_file(base + ".command.json", ({ "program": program, "args": args } : Json).stringify())
   let stdout = @process.redirect_to_file(base + ".stdout.txt")
   let stderr = @process.redirect_to_file(base + ".stderr.txt")
   let result : Result[Int, Error] = try {
@@ -67,7 +67,14 @@ async fn main {
     checked("check-wasm", "moon", ["check", "--target", "wasm", "--deny-warn", "--output-json"])
     checked("prepare-moonx", "moonx", ["benchmarks/prepare-moonx.mbtx"])
     checked("harness-probes", "moonx", ["benchmarks/verify-harness.mbtx"])
-    if @fs.path_exists("benchmark-results/conformance.json") { @fs.remove_file("benchmark-results/conformance.json") }
+    if @fs.path_exists("benchmark-results/conformance.json") {
+      let previous = @fs.read_file_to_string("benchmark-results/conformance.json")
+      let preserved = "benchmark-results/logs/previous-conformance.json"
+      @fs.write_string_to_file(preserved, previous)
+      guard @fs.read_file_to_string(preserved) == previous else { fail("previous conformance evidence was not preserved") }
+      println("preserved previous conformance report: " + preserved)
+      @fs.remove_file("benchmark-results/conformance.json")
+    }
     let code = invoke("conformance", "moon", ["run", "cmd/conformance", "--target", "native", "--release", "--deny-warn", "--output-json", "--", "--manifest", "benchmark-results/manifest.json", "--output", "benchmark-results/conformance.json"], 300000)
     guard code == 0 || code == 1 else { fail("conformance harness failed: exit \{code}") }
     guard @fs.path_exists("benchmark-results/conformance.json") else { fail("conformance report missing") }

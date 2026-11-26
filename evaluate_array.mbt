@@ -116,7 +116,7 @@ fn evaluate_array(
       evaluate(program, node, child, child_path, None, depth + 1, limit, scope~) {
       matches += 1
       if contains is Some(marks) {
-        marks.items.add(index)
+        marks.items.insert(index)
       }
     }
     if plan.unique {
@@ -125,7 +125,7 @@ fn evaluate_array(
           String(text) => text
           _ => abort("unique kind")
         }
-        !seen.add_and_check(key)
+        !seen.insert_and_check(key)
       } else if unique_kind == 2 {
         let number = match child {
           Number(number, ..) => number
@@ -134,7 +134,7 @@ fn evaluate_array(
         // Core Hash[Double] normalizes signed zero and hashes the IEEE bits
         // directly. No decimal rendering or string allocation per element.
         let seen = seen_numbers.unwrap()
-        !seen.add_and_check(number)
+        !seen.insert_and_check(number)
       } else {
         let mut duplicate = false
         // SAFETY (Core Array::unsafe_get): index is from the outer
@@ -165,12 +165,12 @@ fn evaluate_array(
   if evaluated is Some(marks) {
     if prefix_valid {
       for index in 0..<values.length().min(plan.prefix.length()) {
-        marks.items.add(index)
+        marks.items.insert(index)
       }
     }
     if items_valid && plan.items is Some(_) {
       for index in plan.prefix.length()..<values.length() {
-        marks.items.add(index)
+        marks.items.insert(index)
       }
     }
   }

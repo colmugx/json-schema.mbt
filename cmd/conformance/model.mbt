@@ -100,7 +100,7 @@ fn remote_entries(
     guard !uri.is_empty() && !seen.contains(uri) && safe_relative(path) else {
       fail("invalid or duplicate remote mapping: " + uri)
     }
-    seen.add(uri)
+    seen.insert(uri)
     entries.push((uri, path))
   }
   entries

@@ -17,10 +17,10 @@ fn fresh_marks(enabled : Bool) -> EvaluationMarks? {
 fn merge_marks(into : EvaluationMarks?, source : EvaluationMarks?) -> Unit {
   if into is Some(target) && source is Some(source) {
     for name in source.properties {
-      target.properties.add(name)
+      target.properties.insert(name)
     }
     for index in source.items {
-      target.items.add(index)
+      target.items.insert(index)
     }
   }
 }
@@ -361,7 +361,7 @@ fn evaluate_applicator(
       if valid {
         if evaluated is Some(marks) {
           for name, _ in fields {
-            marks.properties.add(name)
+            marks.properties.insert(name)
           }
         }
       } else {
@@ -403,7 +403,7 @@ fn evaluate_applicator(
       if valid {
         if evaluated is Some(marks) {
           for index in 0..<values.length() {
-            marks.items.add(index)
+            marks.items.insert(index)
           }
         }
       } else {

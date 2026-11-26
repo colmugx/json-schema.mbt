@@ -1,6 +1,6 @@
 name = "colmugx/json-schema"
 
-version = "0.1.8"
+version = "0.2.0"
 
 readme = "README.mbt.md"
 
@@ -15,8 +15,8 @@ preferred_target = "wasm"
 description = "Compile-once JSON Schema 2020-12 validator for MoonBit: exact decimal arithmetic, precise pattern semantics, no silent schema errors, no hidden I/O."
 
 import {
-  "moonbitlang/x@0.5.5",
-  "moonbitlang/regexp@0.3.6",
-  "moonbit-community/unicode-data@0.8.0",
-  "moonbit-community/unicode-idna@0.8.0",
+  "moonbitlang/x@0.5.9",
+  "moonbitlang/regexp@0.3.7",
+  "moonbit-community/unicode-data@0.8.1",
+  "moonbit-community/unicode-idna@0.8.1",
 }

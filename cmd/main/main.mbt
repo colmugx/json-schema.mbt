@@ -7,7 +7,7 @@ fn main {
     println(
       "Exit codes: 0 valid; 1 validation mismatch; 2 malformed/unsupported input",
     )
-    @sys.exit(2)
+    @env.exit(2)
   }
   let status = try {
     let document = @schema.parse(args[args.length() - 2])
@@ -31,5 +31,5 @@ fn main {
       2
     }
   }
-  @sys.exit(status)
+  @env.exit(status)
 }

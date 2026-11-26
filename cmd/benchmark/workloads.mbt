@@ -89,7 +89,7 @@ fn official(manifest_path : String, result_path : String) -> Workload raise {
       if text(fields, "status") == "pass" {
         let id = text(fields, "id")
         guard !allowed.contains(id) else { fail("duplicate eligible case") }
-        allowed.add(id)
+        allowed.insert(id)
       }
     }
   }

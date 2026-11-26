@@ -238,5 +238,5 @@ fn main {
       2
     }
   }
-  @sys.exit(status)
+  @env.exit(status)
 }

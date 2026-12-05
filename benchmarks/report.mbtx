@@ -1,9 +1,11 @@
+---
 import {
   "moonbitlang/core/env",
   "moonbitlang/core/json",
   "moonbitlang/x@0.5.5/fs",
   "moonbitlang/x@0.5.5/sys",
 }
+---
 
 fn read_object(path : String) -> Map[String, Json] raise {
   guard @json.parse(@fs.read_file_to_string(path)) is Object(fields) else { fail("invalid report object: " + path) }

@@ -1,7 +1,9 @@
+---
 import {
   "moonbitlang/core/json",
   "moonbitlang/x@0.5.5/fs",
 }
+---
 
 fn walk(root : String, prefix : String, files : Array[String]) -> Unit raise {
   let entries = @fs.read_dir(root + (if prefix.is_empty() { "" } else { "/" + prefix })).to_owned()

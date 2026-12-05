@@ -1,3 +1,4 @@
+---
 import {
   "moonbitlang/async@0.21.3",
   "moonbitlang/async@0.21.3/process",
@@ -6,6 +7,7 @@ import {
   "moonbitlang/core/json",
   "moonbitlang/x@0.5.5/fs",
 }
+---
 
 fn command_label(name : String, program : String, args : Array[String]) -> String {
   "\{name}: program \{program} args [\{args.join(" ")}]"

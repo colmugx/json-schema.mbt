@@ -1,9 +1,11 @@
+---
 import {
   "moonbitlang/async@0.21.3",
   "moonbitlang/async@0.21.3/shell",
   "moonbitlang/core/json",
   "moonbitlang/x@0.5.5/fs",
 }
+---
 
 fn remove_probe(path : String) -> Unit raise {
   if @fs.is_dir(path) {

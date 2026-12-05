@@ -1,9 +1,11 @@
+---
 import {
   "moonbitlang/async@0.21.3",
   "moonbitlang/async@0.21.3/shell",
   "moonbitlang/core/json",
   "moonbitlang/x@0.5.5/fs",
 }
+---
 
 async fn main {
   guard! @json.parse(@fs.read_file_to_string("benchmarks/suite.json")) is Object(config)

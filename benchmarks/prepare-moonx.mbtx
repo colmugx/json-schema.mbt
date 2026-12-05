@@ -1,8 +1,9 @@
-///|
+---
 import {
   "moonbitlang/core/json",
   "moonbitlang/x@0.5.5/fs",
 }
+---
 
 ///|
 fn production_files(directory : String) -> Array[String] raise {

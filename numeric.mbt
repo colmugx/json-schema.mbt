@@ -1,253 +1,211 @@
-// Copyright (c) 2026 colmugx
-// SPDX-License-Identifier: Apache-2.0
-
-// Exact numeric semantics for JSON Schema numeric keywords (2020-12 §6.2).
-//
-// Every predicate here is exact. There is no epsilon: `0.3` IS a multiple of
-// `0.1`, and `1.0000000001` is NOT a multiple of `1`, however convenient the
-// opposite would be for floating-point arithmetic. This layer deliberately
-// avoids tolerance checks and rounded quotients.
-
-///|
-/// A number taken from a JSON tree, kept exactly.
-///
-/// `Repr` numbers carry the literal as written (`"0.3"`, `"1e10"`); `Double`
-/// numbers were constructed in code and only the IEEE value remains. The
-/// representation stays private: literal validation is exact, while `Double`
-/// validation uses the finite double's shortest decimal rendering. Original
-/// digits discarded by another parser cannot be recovered.
-pub enum ExactNumber {
-  Repr(coeff~ : @bigint.BigInt, scale~ : Int32)
-  Double(Double)
+#inline
+fn f64_is_finite(d : Double) -> Bool {
+  (d.reinterpret_as_uint64() & 0x7FF0_0000_0000_0000UL) != 0x7FF0_0000_0000_0000UL
 }
 
-///|
-/// A Json number node read as exactly as the source allows: parsed trees
-/// carry only the double (`@json.parse` does not keep literal text on this
-/// toolchain — verified by probe), constructed trees may carry a repr.
+#inline
+fn fast_f64_is_int(d : Double) -> Bool {
+  let u = d.reinterpret_as_uint64()
+  let e = ((u >> 52) & 0x7FFUL).to_int() - 1023
+  if e < 0 { (u & 0x7FFF_FFFF_FFFF_FFFFUL) == 0UL }
+  else if e >= 52 { e < 1024 }
+  else { (u & ((1UL << (52 - e)) - 1UL)) == 0UL }
+}
+
+#inline
+fn fast_f64_nonneg_int(d : Double) -> Bool {
+  let u = d.reinterpret_as_uint64()
+  if (u & 0x7FFF_FFFF_FFFF_FFFFUL) == 0UL { return true }
+  if u < 0x3FF0_0000_0000_0000UL || u >= 0x7FF0_0000_0000_0000UL { return false }
+  let e = (u >> 52).to_int() - 1023
+  e >= 52 || (u & ((1UL << (52 - e)) - 1UL)) == 0UL
+}
+
+pub enum ExactNumber { Repr(coeff~ : @bigint.BigInt, scale~ : Int32); Double(Double) }
+#derive(Debug)
+pub(all) suberror NumericError { InvalidNumber }
+pub extend NumericError with @debug.Debug::{to_repr}
+
+priv struct Parts { coeff : String; scale : Int32; negative : Bool }
+priv enum PartsResult { Parsed(Parts); MalformedLiteral; BudgetExceeded }
+#valtype
+priv struct LexedNum {
+  int_start : Int32; int_end : Int32; frac_start : Int32; frac_end : Int32
+  scale : Int32; negative : Bool; all_zero : Bool; fast_f64 : Double?
+}
+#valtype
+priv enum LexResult { Ok(LexedNum); Malformed; Budget }
+
+let big_zero : @bigint.BigInt = @bigint.BigInt::from_int(0)
+let big_one : @bigint.BigInt = @bigint.BigInt::from_int(1)
+let big_ten : @bigint.BigInt = @bigint.BigInt::from_int(10)
+let count_int_max : @bigint.BigInt = @bigint.BigInt::from_int(2147483647)
+
+fn pow10_f64(exp : Int32) -> Double {
+  let mut p = 1.0
+  for _ in 0..<exp { p *= 10.0 }
+  p
+}
+
+#inline
+fn lex_number(s : String) -> LexResult {
+  let n = s.length()
+  if n == 0 { return Malformed }
+  let mut i = 0; let mut negative = false
+  if s[0] == 45 { negative = true; i = 1 } else if s[0] == 43 { return Malformed }
+  let int_start = i; let mut all_zero = true; let mut acc : Int64 = 0L
+  while i < n && s[i] >= 48 && s[i] <= 57 {
+    let d = s[i].to_int() - 48
+    if d != 0 { all_zero = false }
+    if i - int_start < 18 { acc = acc * 10L + d.to_int64() }
+    i += 1
+  }
+  let int_len = i - int_start
+  if int_len == 0 || (int_len > 1 && s[int_start] == 48) { return Malformed }
+  let mut frac_start = i; let mut frac_end = i; let mut lead_frac_zeros = 0; let mut seen_nz_frac = false
+  if i < n && s[i] == 46 {
+    i += 1; frac_start = i
+    while i < n && s[i] >= 48 && s[i] <= 57 {
+      let d = s[i].to_int() - 48
+      if d != 0 { all_zero = false; seen_nz_frac = true }
+      else if !seen_nz_frac { lead_frac_zeros += 1 }
+      if int_len + (i - frac_start) < 15 { acc = acc * 10L + d.to_int64() }
+      i += 1
+    }
+    frac_end = i
+    if frac_end == frac_start { return Malformed }
+  }
+  let mut exp : Int64 = 0L
+  if i < n && (s[i] == 101 || s[i] == 69) {
+    i += 1; let mut exp_neg = false
+    if i < n && s[i] == 43 { i += 1 } else if i < n && s[i] == 45 { exp_neg = true; i += 1 }
+    let exp_start = i; let mut mag : Int64 = 0L; let mut overflow = false
+    while i < n && s[i] >= 48 && s[i] <= 57 {
+      if !overflow {
+        if mag > 900000000000000000L { overflow = true }
+        else { mag = mag * 10L + (s[i].to_int() - 48).to_int64() }
+      }
+      i += 1
+    }
+    if i == exp_start { return Malformed }
+    if overflow { return Budget }
+    exp = if exp_neg { -mag } else { mag }
+  }
+  if i != n { return Malformed }
+  let frac_len = frac_end - frac_start
+  let scale64 : Int64 = frac_len.to_int64() - exp
+  if scale64 > 100000L || scale64 < -100000L { return Budget }
+  let fast_f64 : Double? = if exp == 0L {
+    if frac_len == 0 && int_len <= 18 {
+      let d = acc.to_double()
+      Some(if negative { if acc == 0L { -0.0 } else { -d } } else { d })
+    } else if int_len + frac_len <= 15 && frac_len <= 10 {
+      let d = acc.to_double() / pow10_f64(frac_len)
+      Some(if negative { if acc == 0L { -0.0 } else { -d } } else { d })
+    } else if int_len <= 15 && lead_frac_zeros >= 17 {
+      let mut int_acc = 0L
+      for k in int_start..<(int_start + int_len) { int_acc = int_acc * 10L + (s[k].to_int() - 48).to_int64() }
+      if int_acc > 0L {
+        let d = int_acc.to_double()
+        Some(if negative { -d } else { d })
+      } else { None }
+    } else { None }
+  } else { None }
+  Ok({ int_start, int_end: int_start + int_len, frac_start, frac_end, scale: scale64.to_int(), negative, all_zero, fast_f64 })
+}
+
+fn parse_parts(text : String) -> PartsResult {
+  match lex_number(text) {
+    Malformed => MalformedLiteral
+    Budget => BudgetExceeded
+    Ok(lx) => {
+      if lx.all_zero { return Parsed({ coeff: "0", scale: 0, negative: false }) }
+      let mut f_end = lx.frac_end; let mut sc = lx.scale
+      while f_end > lx.frac_start && sc > 0 && text[f_end - 1] == 48 { f_end -= 1; sc -= 1 }
+      let coeff = if f_end == lx.frac_start { text[lx.int_start:lx.int_end].to_owned() }
+        else { text[lx.int_start:lx.int_end].to_owned() + text[lx.frac_start:f_end].to_owned() }
+      Parsed({ coeff, scale: sc, negative: lx.negative })
+    }
+  }
+}
+
+#inline
+fn literal_double_lexed(text : String, lx : LexedNum) -> Double? {
+  if lx.fast_f64 is Some(d) { return Some(d) }
+  Some(@string.parse_double(text)) catch {
+    _ => {
+      if lx.all_zero { return Some(if lx.negative { -0.0 } else { 0.0 }) }
+      let mut lead = 0; let int_len = lx.int_end - lx.int_start; let frac_len = lx.frac_end - lx.frac_start
+      while lead < int_len && text[lx.int_start + lead] == 48 { lead += 1 }
+      if lead == int_len {
+        let mut fl = 0
+        while fl < frac_len && text[lx.frac_start + fl] == 48 { fl += 1 }
+        lead += fl
+      }
+      if int_len + frac_len - lead - 1 - lx.scale < 308 { return None }
+      let inf = 1.0 / 0.0
+      Some(if lx.negative { -inf } else { inf })
+    }
+  }
+}
+
+#inline
+fn valid_repr_number(d : Double, text : String) -> Bool {
+  if d.is_nan() { return false }
+  match lex_number(text) {
+    Ok(lx) => match literal_double_lexed(text, lx) { Some(b) => b == d; None => false }
+    _ => false
+  }
+}
+
+#inline
+fn repr_is_multiple_pow10(text : String, divisor_scale : Int32) -> Bool {
+  match lex_number(text) {
+    Ok(lx) => {
+      if lx.all_zero { return true }
+      let r = lx.scale - divisor_scale
+      if r <= 0 { return true }
+      let int_len = lx.int_end - lx.int_start; let frac_len = lx.frac_end - lx.frac_start
+      if r >= int_len + frac_len { return false }
+      let mut rem = r; let mut fi = lx.frac_end - 1
+      while rem > 0 && fi >= lx.frac_start { if text[fi] != 48 { return false }; fi -= 1; rem -= 1 }
+      let mut ii = lx.int_end - 1
+      while rem > 0 && ii >= lx.int_start { if text[ii] != 48 { return false }; ii -= 1; rem -= 1 }
+      true
+    }
+    _ => false
+  }
+}
+
 pub fn ExactNumber::of_json(v : Json) -> ExactNumber? {
   match v {
-    Number(d, repr~) =>
-      match repr {
-        Some(text) => {
-          let exact = ExactNumber::from_literal(text)
-          guard exact is Some(_) else { return None }
-          let parsed = literal_double(text)
-          match parsed {
-            Some(binary) => if binary != d || d.is_nan() { None } else { exact }
-            None => None
-          }
-        }
-        None => if d.is_inf() || d.is_nan() { None } else { Some(Double(d)) }
-      }
+    Number(d, repr=Some(text)) =>
+      if valid_repr_number(d, text) { ExactNumber::from_literal(text) } else { None }
+    Number(d, repr=None) => if d.is_inf() || d.is_nan() { None } else { Some(Double(d)) }
     _ => None
   }
 }
 
-///|
-/// Interpret a Json number node's literal exactly when available.
-pub fn ExactNumber::from_double(v : Double) -> ExactNumber {
-  Double(v)
-}
+pub fn ExactNumber::from_double(v : Double) -> ExactNumber { Double(v) }
 
-///|
-priv struct Parts {
-  coeff : String
-  scale : Int32
-  negative : Bool
-}
-
-///|
-/// Outcome of lexing a JSON number literal. `MalformedLiteral` violates the
-/// JSON number grammar; `BudgetExceeded` is a well-formed literal whose
-/// decimal scale leaves the ±100000 exact-arithmetic budget. The distinction
-/// lets callers report a resource limit instead of an invalid number.
-priv enum PartsResult {
-  Parsed(Parts)
-  MalformedLiteral
-  BudgetExceeded
-}
-
-///|
-/// Lex a JSON number literal into (coefficient digits, decimal exponent of
-/// the last digit). Accepts exactly the JSON number grammar. The coefficient
-/// keeps every written digit, so only the derived scale can leave the
-/// arithmetic budget.
-fn parse_parts(text : String) -> PartsResult {
-  let s = text
-  let n = s.length()
-  if n == 0 {
-    return MalformedLiteral
-  }
-  let mut i = 0
-  let mut negative = false
-  match s.get_char(0) {
-    Some('-') => {
-      negative = true
-      i = 1
-    }
-    Some('+') => return MalformedLiteral
-    _ => ()
-  }
-  let int_digits = StringBuilder()
-  let frac_digits = StringBuilder()
-  let mut seen_int = false
-  while i < n {
-    match s.get_char(i) {
-      Some(c) if c >= '0' && c <= '9' => {
-        int_digits.write_char(c)
-        seen_int = true
-        i += 1
-      }
-      _ => break
-    }
-  }
-  if !seen_int {
-    return MalformedLiteral
-  }
-  // JSON leading-zero rule: "0" alone or "0.x" — "01" is invalid
-  let ints = int_digits.to_string()
-  if ints.length() > 1 && ints.get_char(0) == Some('0') {
-    return MalformedLiteral
-  }
-  if i < n && s.get_char(i) == Some('.') {
-    i += 1
-    let mut seen_frac = false
-    while i < n {
-      match s.get_char(i) {
-        Some(c) if c >= '0' && c <= '9' => {
-          frac_digits.write_char(c)
-          seen_frac = true
-          i += 1
-        }
-        _ => break
-      }
-    }
-    if !seen_frac {
-      return MalformedLiteral
-    }
-  }
-  let mut exp : Int64 = 0
-  if i < n {
-    match s.get_char(i) {
-      Some('e') | Some('E') => {
-        i += 1
-        let mut exp_negative = false
-        match s.get_char(i) {
-          Some('+') => i += 1
-          Some('-') => {
-            exp_negative = true
-            i += 1
-          }
-          _ => ()
-        }
-        let digits = StringBuilder()
-        while i < n {
-          match s.get_char(i) {
-            Some(c) if c >= '0' && c <= '9' => {
-              digits.write_char(c)
-              i += 1
-            }
-            _ => break
-          }
-        }
-        if digits.to_string() == "" {
-          return MalformedLiteral
-        }
-        // An exponent magnitude that cannot even be held in an Int64 is far
-        // outside the arithmetic budget, not a grammar error.
-        let mag = @string.parse_int64(digits.to_string()) catch {
-          _ => return BudgetExceeded
-        }
-        exp = if exp_negative { -mag } else { mag }
-      }
-      _ => ()
-    }
-  }
-  if i != n {
-    return MalformedLiteral
-  }
-  let fracs = frac_digits.to_string()
-  let all_digits = ints + fracs
-  // The budget constrains the derived decimal scale, not the written
-  // exponent: `0.1e100001` normalizes to scale -100000 and stays exactly
-  // representable, while `1e100001` leaves the budget. Overflowing Int64
-  // arithmetic here can only wrap far outside ±100000, which the check below
-  // still classifies as a budget limit.
-  let scale64 : Int64 = fracs.length().to_int64() - exp
-  if scale64 > 100000L || scale64 < -100000L {
-    return BudgetExceeded
-  }
-  Parsed({ coeff: all_digits, scale: scale64.to_int(), negative, })
-}
-
-///|
-// The core parser signals binary64 overflow as Failure. A valid decimal
-// lexeme remains a JSON number; its repr, not the infinity placeholder, is
-// authoritative for every mathematical predicate.
-fn literal_double(text : String) -> Double? {
-  guard parse_parts(text) is Parsed(parts) else { return None }
-  Some(@string.parse_double(text)) catch {
-    _ => {
-      let mut leading = 0
-      while leading < parts.coeff.length() &&
-            parts.coeff.get_char(leading) == Some('0') {
-        leading += 1
-      }
-      if leading == parts.coeff.length() {
-        return Some(if parts.negative { -0.0 } else { 0.0 })
-      }
-      let order = parts.coeff.length() - leading - 1 - parts.scale
-      if order < 308 {
-        return None
-      }
-      let infinity = 1.0 / 0.0
-      Some(if parts.negative { -infinity } else { infinity })
-    }
-  }
-}
-
-///|
-/// Interpret a decimal literal (JSON number grammar) exactly.
 pub fn ExactNumber::from_literal(text : String) -> ExactNumber? {
   match parse_parts(text) {
     Parsed(parts) => {
-      let signed = if parts.negative && parts.coeff != "0" {
-        "-" + parts.coeff
-      } else {
-        parts.coeff
-      }
-      let coeff = try! @string.parse_bigint(signed)
-      Some(Repr(coeff~, scale=parts.scale))
+      let signed = if parts.negative && parts.coeff != "0" { "-" + parts.coeff } else { parts.coeff }
+      Some(Repr(coeff=try! @string.parse_bigint(signed), scale=parts.scale))
     }
     MalformedLiteral | BudgetExceeded => None
   }
 }
 
-///|
-#derive(Debug)
-pub(all) suberror NumericError {
-  InvalidNumber
-}
-
-///|
-pub extend NumericError with @debug.Debug::{to_repr}
-
-///|
-fn ExactNumber::parts(
-  self : ExactNumber,
-) -> (@bigint.BigInt, Int32) raise NumericError {
+fn ExactNumber::parts(self : ExactNumber) -> (@bigint.BigInt, Int32) raise NumericError {
   match self {
     Repr(coeff~, scale~) => {
-      if scale < -100000 || scale > 100000 {
-        raise InvalidNumber
-      }
+      if scale < -100000 || scale > 100000 { raise InvalidNumber }
       (coeff, scale)
     }
     Double(value) => {
-      if value.is_inf() || value.is_nan() {
-        raise InvalidNumber
-      }
+      if value.is_inf() || value.is_nan() { raise InvalidNumber }
       match ExactNumber::from_literal(value.to_string()) {
         Some(Repr(coeff~, scale~)) => (coeff, scale)
         _ => raise InvalidNumber
@@ -256,254 +214,89 @@ fn ExactNumber::parts(
   }
 }
 
-///|
-fn decimal_power(exponent : Int32) -> @bigint.BigInt {
-  @bigint.BigInt::from_int(10).pow(@bigint.BigInt::from_int(exponent))
+fn decimal_power(exponent : Int32) -> @bigint.BigInt { big_ten.pow(@bigint.BigInt::from_int(exponent)) }
+
+fn aligned(left : ExactNumber, right : ExactNumber) -> (@bigint.BigInt, @bigint.BigInt) raise NumericError {
+  let (a, sa) = left.parts(); let (b, sb) = right.parts()
+  if sa < sb { (a * decimal_power(sb - sa), b) }
+  else if sa > sb { (a, b * decimal_power(sa - sb)) }
+  else { (a, b) }
 }
 
-///|
-fn aligned(
-  left : ExactNumber,
-  right : ExactNumber,
-) -> (@bigint.BigInt, @bigint.BigInt) raise NumericError {
-  let (a, sa) = left.parts()
-  let (b, sb) = right.parts()
-  if sa < sb {
-    (a * decimal_power(sb - sa), b)
-  } else if sa > sb {
-    (a, b * decimal_power(sa - sb))
-  } else {
-    (a, b)
-  }
-}
-
-///|
-/// Decimal integer predicate; no rounding or floating-point tolerance.
 pub fn ExactNumber::is_integer(self : ExactNumber) -> Bool raise NumericError {
   match self {
-    Double(value) => {
-      if value.is_inf() || value.is_nan() {
-        raise InvalidNumber
-      }
-      value.floor() == value
-    }
-    Repr(..) => {
-      let (coefficient, scale) = self.parts()
-      scale <= 0 || coefficient.mod(decimal_power(scale)).is_zero()
-    }
+    Double(v) => { if v.is_inf() || v.is_nan() { raise InvalidNumber }; v.floor() == v }
+    Repr(..) => { let (c, s) = self.parts(); s <= 0 || c.mod(decimal_power(s)).is_zero() }
   }
 }
 
-///|
-/// Mathematical equality, including differently spelled decimal numbers.
-pub fn ExactNumber::equal(
-  self : ExactNumber,
-  other : ExactNumber,
-) -> Bool raise NumericError {
+pub fn ExactNumber::equal(self : ExactNumber, other : ExactNumber) -> Bool raise NumericError {
   match (self, other) {
-    (Double(a), Double(b)) => {
-      if a.is_inf() || a.is_nan() || b.is_inf() || b.is_nan() {
-        raise InvalidNumber
-      }
-      a == b
-    }
-    _ => {
-      let (a, b) = aligned(self, other)
-      a == b
-    }
+    (Double(a), Double(b)) => { if a.is_inf() || a.is_nan() || b.is_inf() || b.is_nan() { raise InvalidNumber }; a == b }
+    _ => { let (a, b) = aligned(self, other); a == b }
   }
 }
 
-///|
-pub fn ExactNumber::compare(
-  self : ExactNumber,
-  other : ExactNumber,
-) -> Int32 raise NumericError {
+pub fn ExactNumber::compare(self : ExactNumber, other : ExactNumber) -> Int32 raise NumericError {
   match (self, other) {
-    // Comparing a constructed binary64 number with an exact mathematical
-    // zero does not need decimal rendering, exponent alignment or BigInt.
-    // The coefficient is zero regardless of the Repr scale, including 0e400.
     (Double(a), Repr(coeff~, ..)) if coeff.is_zero() => {
-      if a.is_inf() || a.is_nan() {
-        raise InvalidNumber
-      }
-      if a < 0.0 {
-        -1
-      } else if a > 0.0 {
-        1
-      } else {
-        0
-      }
+      if a.is_inf() || a.is_nan() { raise InvalidNumber }
+      if a < 0.0 { -1 } else if a > 0.0 { 1 } else { 0 }
     }
     (Repr(coeff~, ..), Double(b)) if coeff.is_zero() => {
-      if b.is_inf() || b.is_nan() {
-        raise InvalidNumber
-      }
-      if b < 0.0 {
-        1
-      } else if b > 0.0 {
-        -1
-      } else {
-        0
-      }
+      if b.is_inf() || b.is_nan() { raise InvalidNumber }
+      if b < 0.0 { 1 } else if b > 0.0 { -1 } else { 0 }
     }
     (Double(a), Double(b)) => {
-      if a.is_inf() || a.is_nan() || b.is_inf() || b.is_nan() {
-        raise InvalidNumber
-      }
-      if a < b {
-        -1
-      } else if a > b {
-        1
-      } else {
-        0
-      }
+      if a.is_inf() || a.is_nan() || b.is_inf() || b.is_nan() { raise InvalidNumber }
+      if a < b { -1 } else if a > b { 1 } else { 0 }
     }
-    _ => {
-      let (a, b) = aligned(self, other)
-      if a < b {
-        -1
-      } else if a > b {
-        1
-      } else {
-        0
-      }
-    }
+    _ => { let (a, b) = aligned(self, other); if a < b { -1 } else if a > b { 1 } else { 0 } }
   }
 }
 
-///|
-/// Exact divisibility of aligned integer coefficients, never rounded division.
-pub fn ExactNumber::multiple_of(
-  self : ExactNumber,
-  divisor : ExactNumber,
-) -> Bool raise NumericError {
-  if divisor.sign() <= 0 {
-    return false
-  }
+pub fn ExactNumber::multiple_of(self : ExactNumber, divisor : ExactNumber) -> Bool raise NumericError {
+  if divisor.sign() <= 0 { return false }
   let (a, b) = aligned(self, divisor)
   a.mod(b).is_zero()
 }
 
-///|
 pub fn ExactNumber::sign(self : ExactNumber) -> Int32 raise NumericError {
   match self {
-    Double(value) => {
-      if value.is_inf() || value.is_nan() {
-        raise InvalidNumber
-      }
-      if value < 0.0 {
-        -1
-      } else if value > 0.0 {
-        1
-      } else {
-        0
-      }
+    Double(v) => {
+      if v.is_inf() || v.is_nan() { raise InvalidNumber }
+      if v < 0.0 { -1 } else if v > 0.0 { 1 } else { 0 }
     }
     Repr(..) => {
-      let (coefficient, _) = self.parts()
-      let zero = @bigint.BigInt::from_int(0)
-      if coefficient < zero {
-        -1
-      } else if coefficient > zero {
-        1
-      } else {
-        0
-      }
+      let (c, _) = self.parts()
+      if c < big_zero { -1 } else if c > big_zero { 1 } else { 0 }
     }
   }
 }
 
-///|
-/// A nonnegative integer count bound (`minItems`, `maxLength`,
-/// `minContains`, ...) kept exactly as `coefficient × 10^exponent` with
-/// `coefficient >= 0` and `exponent >= 0`. Bounds such as `1e100000` stay
-/// compact: comparing one against an instance length decides by digit width
-/// and never materializes `10^exponent`, so compiling a huge bound promises
-/// nothing about the resources an instance would need to satisfy it.
-priv struct CountBound {
-  coefficient : @bigint.BigInt
-  exponent : Int32
-}
+priv struct CountBound { coefficient : @bigint.BigInt; exponent : Int32 }
 
-///|
-/// The largest count an `Int` instance length can report; bounds at or above
-/// the next decimal power are already decided by width.
-let count_int_max : @bigint.BigInt = @bigint.BigInt::from_int(2147483647)
-
-///|
-/// Exact conversion of a verified nonnegative integer. The caller must have
-/// checked `ExactNumber::is_integer` and `sign() >= 0` first; the defensive
-/// divisibility re-check only runs for fractional scales and stays within
-/// the ±100000 scale budget.
 fn CountBound::of_exact(number : ExactNumber) -> CountBound raise NumericError {
   let (coeff, scale) = number.parts()
-  if coeff.is_zero() {
-    return { coefficient: coeff, exponent: 0, }
-  }
-  if scale <= 0 {
-    return { coefficient: coeff, exponent: -scale, }
-  }
+  if coeff.is_zero() { return { coefficient: coeff, exponent: 0 } }
+  if scale <= 0 { return { coefficient: coeff, exponent: -scale } }
   let divisor = decimal_power(scale)
   guard coeff.mod(divisor).is_zero() else { raise InvalidNumber }
-  { coefficient: coeff.div(divisor), exponent: 0, }
+  { coefficient: coeff.div(divisor), exponent: 0 }
 }
 
-///|
-/// Exact bound for a small nonnegative count (the `minContains` default).
 fn CountBound::of_int(count : Int32) -> CountBound {
   guard count >= 0 else { abort("count bound must be nonnegative") }
-  { coefficient: @bigint.BigInt::from_int(count), exponent: 0, }
+  { coefficient: @bigint.BigInt::from_int(count), exponent: 0 }
 }
 
-///|
-/// Exact ordering between the bound and an instance count `n` (an `Int`
-/// array/string/object length): `-1` when the bound is smaller, `1` when it
-/// is larger, `0` when equal. Bounds wider than any `Int` length decide by
-/// width alone; the remaining cases fit an `Int64` product exactly
-/// (`coefficient <= 2147483647`, `exponent <= 9`), so no decimal expansion
-/// of `10^exponent` is ever built and the comparison never raises.
 fn CountBound::compare_int(self : CountBound, n : Int32) -> Int32 {
-  // The bound is a nonnegative integer; decide zero bounds and nonpositive
-  // instance counts first.
-  if self.coefficient.is_zero() {
-    return if n < 0 { 1 } else if n == 0 { 0 } else { -1 }
-  }
-  if n <= 0 {
-    return 1
-  }
-  if self.exponent >= 10 || self.coefficient > count_int_max {
-    // The value is >= 10^10 or >= 2147483648, above every Int length.
-    return 1
-  }
-  let scaled = self.coefficient.to_int64() * pow10_int64(self.exponent)
-  let length = n.to_int64()
-  if scaled < length {
-    -1
-  } else if scaled > length {
-    1
-  } else {
-    0
-  }
+  if self.coefficient.is_zero() { return if n < 0 { 1 } else if n == 0 { 0 } else { -1 } }
+  if n <= 0 || self.exponent >= 10 || self.coefficient > count_int_max { return 1 }
+  let mut p = 1L
+  for _ in 0..<self.exponent { p *= 10L }
+  let scaled = self.coefficient.to_int64() * p; let length = n.to_int64()
+  if scaled < length { -1 } else if scaled > length { 1 } else { 0 }
 }
-
-///|
-fn pow10_int64(exponent : Int32) -> Int64 {
-  let mut result = 1L
-  for _ in 0..<exponent {
-    result *= 10L
-  }
-  result
-}
-
-///|
-/// True when the bound is above the instance count `n`.
-fn CountBound::above(self : CountBound, n : Int32) -> Bool {
-  self.compare_int(n) == 1
-}
-
-///|
-/// True when the bound is below the instance count `n`.
-fn CountBound::below(self : CountBound, n : Int32) -> Bool {
-  self.compare_int(n) == -1
-}
+fn CountBound::above(self : CountBound, n : Int32) -> Bool { self.compare_int(n) == 1 }
+fn CountBound::below(self : CountBound, n : Int32) -> Bool { self.compare_int(n) == -1 }

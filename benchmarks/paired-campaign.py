@@ -59,6 +59,37 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def fence_script_headers(root, logs):
+    """Move leading imports of historical .mbtx harness scripts into frontmatter.
+
+    moonx only accepts import declarations inside the leading `---` block, so a
+    baseline commit whose harness predates that rule no longer compiles. Only the
+    header is rewritten; an unrecognised shape aborts the campaign rather than
+    producing a silently altered script.
+    """
+    rewritten = []
+    for path in sorted((root / "benchmarks").glob("*.mbtx")):
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        if lines and lines[0].startswith("---"):
+            continue
+        if lines and lines[0].startswith("///|"):
+            lines = lines[1:]
+        require(lines and lines[0].startswith("import"), f"{path.name}: unrecognised script header")
+        end = 1
+        while end < len(lines) and lines[end].rstrip() != "}":
+            end += 1
+        require(end < len(lines), f"{path.name}: unterminated import block")
+        path.write_text(
+            "---\n" + "".join(lines[:end + 1]) + "---\n" + "".join(lines[end + 1:]),
+            encoding="utf-8",
+        )
+        rewritten.append(path.name)
+    if rewritten:
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "fenced-script-headers.txt").write_text("\n".join(rewritten) + "\n", encoding="utf-8")
+    return rewritten
+
+
 def validate_conformance(root, label, evidence):
     source = root / "benchmark-results"
     report = read_json(source / "conformance.json")
@@ -164,8 +195,8 @@ def emit_report(evidence, runtime, base_sha, candidate_sha, smoke, records, stan
     markdown = [
         f"# Same-runner paired performance — {runtime}",
         "",
-        f"- Baseline: \`{base_sha}\`",
-        f"- Candidate: \`{candidate_sha}\`",
+        f"- Baseline: `{base_sha}`",
+        f"- Candidate: `{candidate_sha}`",
         "- Runner: one isolated GitHub-hosted Ubuntu runner for this runtime; no other runtime benchmark executes in this job",
         f"- Standard conformance: **{standard['passed']}/{standard['total']}** for both revisions",
         f"- Repetitions: **{1 if smoke else 5}**; within each round baseline/candidate order alternates",
@@ -226,8 +257,12 @@ def main():
     baseline = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / ("schema-baseline-" + runtime)
     command(candidate, evidence / "logs" / "setup", "worktree",
             ["git", "worktree", "add", "--detach", str(baseline), base_sha], timeout=120)
+    fenced = fence_script_headers(baseline, evidence / "logs" / "baseline")
+    if fenced:
+        print("baseline: fenced script headers: " + ", ".join(fenced), flush=True)
     (evidence / "provenance.json").write_text(json.dumps({
         "baseline": base_sha, "candidate": sha, "runtime": runtime,
+        "baseline_script_headers_fenced": fenced,
         "runner_name": os.environ.get("RUNNER_NAME"),
         "runner_os": os.environ.get("RUNNER_OS"),
         "runner_arch": os.environ.get("RUNNER_ARCH"),

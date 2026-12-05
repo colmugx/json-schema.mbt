@@ -1,195 +1,87 @@
-///|
 #derive(Debug)
-pub(all) suberror ParseError {
-  InvalidJson(position~ : Int32, reason~ : String)
-  DepthLimit(Int32)
-}
-
-///|
+pub(all) suberror ParseError { InvalidJson(position~ : Int32, reason~ : String); DepthLimit(Int32) }
 pub extend ParseError with @debug.Debug::{to_repr}
 
-///|
-priv struct JsonParser {
-  source : String
-  mut offset : Int32
-  limit : Int32
-}
+priv struct JsonParser { source : String; mut offset : Int32; limit : Int32 }
 
-///|
-/// Parse JSON while retaining every numeric literal in Json::Number's repr.
-/// Duplicate object keys use the last value. Offsets are UTF-16 code units.
-pub fn parse(
-  source : StringView,
-  max_nesting_depth~ : Int32 = 128,
-) -> Json raise ParseError {
-  if max_nesting_depth < 1 {
-    raise DepthLimit(max_nesting_depth)
-  }
-  let parser = {
-    source: source.to_owned(),
-    offset: 0,
-    limit: max_nesting_depth,
-  }
+pub fn parse(source : StringView, max_nesting_depth~ : Int32 = 128) -> Json raise ParseError {
+  if max_nesting_depth < 1 { raise DepthLimit(max_nesting_depth) }
+  let parser = { source: source.to_owned(), offset: 0, limit: max_nesting_depth }
   let value = parser.value(0)
   parser.whitespace()
-  if parser.offset != parser.source.length() {
-    parser.invalid("unexpected trailing input")
-  }
+  if parser.offset != parser.source.length() { parser.invalid("unexpected trailing input") }
   value
 }
 
-///|
-fn JsonParser::invalid(
-  self : JsonParser,
-  reason : String,
-) -> Unit raise ParseError {
+fn JsonParser::invalid(self : JsonParser, reason : String) -> Unit raise ParseError {
   raise InvalidJson(position=self.offset, reason~)
 }
-
-///|
-fn JsonParser::peek(self : JsonParser) -> Char? {
-  self.source.get_char(self.offset)
-}
-
-///|
+fn JsonParser::peek(self : JsonParser) -> Char? { self.source.get_char(self.offset) }
 fn JsonParser::whitespace(self : JsonParser) -> Unit {
   while self.offset < self.source.length() {
-    match self.peek() {
-      Some(' ' | '\t' | '\r' | '\n') => self.offset += 1
-      _ => break
-    }
+    match self.peek() { Some(' ' | '\t' | '\r' | '\n') => self.offset += 1; _ => break }
   }
 }
-
-///|
 fn JsonParser::consume(self : JsonParser, expected : Char) -> Bool {
-  if self.peek() == Some(expected) {
-    self.offset += 1
-    true
-  } else {
-    false
-  }
+  if self.peek() == Some(expected) { self.offset += 1; true } else { false }
 }
-
-///|
-fn JsonParser::expect(
-  self : JsonParser,
-  expected : Char,
-) -> Unit raise ParseError {
+fn JsonParser::expect(self : JsonParser, expected : Char) -> Unit raise ParseError {
   self.whitespace()
-  if !self.consume(expected) {
-    self.invalid("expected '" + expected.to_string() + "'")
-  }
+  if !self.consume(expected) { self.invalid("expected '" + expected.to_string() + "'") }
 }
 
-///|
 fn JsonParser::string(self : JsonParser) -> String raise ParseError {
   let start = self.offset
-  if !self.consume('"') {
-    self.invalid("expected a string")
-  }
+  if !self.consume('"') { self.invalid("expected a string") }
   let mut escaped = false
+  let mut has_escape = false
   while self.offset < self.source.length() {
-    // Scan code units: slicing at a quote remains safe across surrogate pairs.
     let unit = self.source[self.offset]
     self.offset += 1
-    if escaped {
-      escaped = false
-      continue
-    }
-    if unit == 92 {
-      escaped = true
-      continue
-    }
+    if escaped { escaped = false; continue }
+    if unit == 92 { escaped = true; has_escape = true; continue }
     if unit == 34 {
-      let token = self.source[start:self.offset]
-      let decoded = @json.parse(token) catch {
-        _ => {
-          self.invalid("invalid string escape")
-          Json::null()
-        }
+      if !has_escape { return self.source[start + 1:self.offset - 1].to_owned() }
+      let decoded = @json.parse(self.source[start:self.offset]) catch {
+        _ => { self.invalid("invalid string escape"); Json::null() }
       }
-      match decoded {
-        String(text) => return text
-        _ => self.invalid("expected a string token")
-      }
+      match decoded { String(t) => return t; _ => self.invalid("expected a string token") }
     }
-    if unit < 32 {
-      self.invalid("unescaped control character")
-    }
+    if unit < 32 { self.invalid("unescaped control character") }
   }
-  self.invalid("unterminated string")
-  ""
+  self.invalid("unterminated string"); ""
 }
 
-///|
 fn JsonParser::digits(self : JsonParser) -> Int32 {
   let start = self.offset
-  while self.peek() is Some(c) && c >= '0' && c <= '9' {
-    self.offset += 1
-  }
+  while self.peek() is Some(c) && c >= '0' && c <= '9' { self.offset += 1 }
   self.offset - start
 }
 
-///|
 fn JsonParser::number(self : JsonParser) -> Json raise ParseError {
   let start = self.offset
   ignore(self.consume('-'))
   if self.consume('0') {
-    if self.peek() is Some(c) && c >= '0' && c <= '9' {
-      self.invalid("leading zero in number")
-    }
-  } else if self.digits() == 0 {
-    self.invalid("number requires integer digits")
-  }
-  if self.consume('.') && self.digits() == 0 {
-    self.invalid("number requires fractional digits")
-  }
+    if self.peek() is Some(c) && c >= '0' && c <= '9' { self.invalid("leading zero in number") }
+  } else if self.digits() == 0 { self.invalid("number requires integer digits") }
+  if self.consume('.') && self.digits() == 0 { self.invalid("number requires fractional digits") }
   if self.consume('e') || self.consume('E') {
-    if !self.consume('+') {
-      ignore(self.consume('-'))
-    }
-    if self.digits() == 0 {
-      self.invalid("number requires exponent digits")
-    }
+    if !self.consume('+') { ignore(self.consume('-')) }
+    if self.digits() == 0 { self.invalid("number requires exponent digits") }
   }
   let token = self.source[start:self.offset].to_owned()
-  // Parsing is a wire operation, not an arithmetic-range preflight. The
-  // compiler/evaluator reject unsupported exact scales at their own boundary.
-  let decoded = @json.parse(token) catch {
-    _ => {
-      self.invalid("invalid number")
-      Json::null()
-    }
-  }
-  let binary = match decoded {
-    Number(number, ..) => number
-    _ => {
-      self.invalid("expected number token")
-      0.0
-    }
-  }
+  let decoded = @json.parse(token) catch { _ => { self.invalid("invalid number"); Json::null() } }
+  let binary = match decoded { Number(n, ..) => n; _ => { self.invalid("expected number token"); 0.0 } }
   Json::number(binary, repr=token)
 }
 
-///|
-fn JsonParser::literal(
-  self : JsonParser,
-  spelling : String,
-  value : Json,
-) -> Json raise ParseError {
-  if !self.source[self.offset:].has_prefix(spelling) {
-    self.invalid("invalid literal")
-  }
-  self.offset += spelling.length()
-  value
+fn JsonParser::literal(self : JsonParser, spelling : String, value : Json) -> Json raise ParseError {
+  if !self.source[self.offset:].has_prefix(spelling) { self.invalid("invalid literal") }
+  self.offset += spelling.length(); value
 }
 
-///|
 fn JsonParser::value(self : JsonParser, depth : Int32) -> Json raise ParseError {
-  if depth > self.limit {
-    raise DepthLimit(self.limit)
-  }
+  if depth > self.limit { raise DepthLimit(self.limit) }
   self.whitespace()
   match self.peek() {
     Some('"') => Json::string(self.string())
@@ -198,45 +90,26 @@ fn JsonParser::value(self : JsonParser, depth : Int32) -> Json raise ParseError 
     Some('n') => self.literal("null", Json::null())
     Some('-' | '0'..<='9') => self.number()
     Some('[') => {
-      self.offset += 1
-      let values : Array[Json] = []
-      self.whitespace()
-      if self.consume(']') {
-        return Json::array(values)
-      }
+      self.offset += 1; let values : Array[Json] = []; self.whitespace()
+      if self.consume(']') { return Json::array(values) }
       while true {
-        values.push(self.value(depth + 1))
-        self.whitespace()
-        if self.consume(']') {
-          break
-        }
+        values.push(self.value(depth + 1)); self.whitespace()
+        if self.consume(']') { break }
         self.expect(',')
       }
       Json::array(values)
     }
     Some('{') => {
-      self.offset += 1
-      let fields : Map[String, Json] = Map([])
-      self.whitespace()
-      if self.consume('}') {
-        return Json::object(fields)
-      }
+      self.offset += 1; let fields : Map[String, Json] = Map([]); self.whitespace()
+      if self.consume('}') { return Json::object(fields) }
       while true {
-        self.whitespace()
-        let key = self.string()
-        self.expect(':')
-        fields.set(key, self.value(depth + 1))
-        self.whitespace()
-        if self.consume('}') {
-          break
-        }
+        self.whitespace(); let key = self.string(); self.expect(':')
+        fields.set(key, self.value(depth + 1)); self.whitespace()
+        if self.consume('}') { break }
         self.expect(',')
       }
       Json::object(fields)
     }
-    _ => {
-      self.invalid("expected a JSON value")
-      Json::null()
-    }
+    _ => { self.invalid("expected a JSON value"); Json::null() }
   }
 }

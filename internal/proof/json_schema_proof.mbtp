@@ -1,0 +1,52 @@
+///|
+predicate ann_inv(a : AnnotationState) {
+  a.prefix_count >= 0 && a.prefix_count <= 1_000_000
+}
+
+///|
+predicate ann_preserved(a : AnnotationState, b : AnnotationState) {
+  a.prop_evaluated == b.prop_evaluated &&
+  a.all_props == b.all_props &&
+  a.prefix_count == b.prefix_count &&
+  a.all_items == b.all_items
+}
+
+///|
+predicate ann_le(prev : AnnotationState, next : AnnotationState) {
+  (!prev.prop_evaluated || next.prop_evaluated) &&
+  (!prev.all_props || next.all_props) &&
+  next.prefix_count >= prev.prefix_count &&
+  (!prev.all_items || next.all_items)
+}
+
+///|
+predicate dynamic_ref_post(
+  lexical_target : Int,
+  lexical_has_dynamic_anchor : Bool,
+  outermost_dynamic_target : Option[Int],
+  result : Int,
+) {
+  (lexical_has_dynamic_anchor || result == lexical_target) &&
+  (
+    match outermost_dynamic_target {
+      None => result == lexical_target
+      Some(dyn_t) =>
+        if lexical_has_dynamic_anchor {
+          result == dyn_t
+        } else {
+          result == lexical_target
+        }
+    }
+  )
+}
+
+///|
+predicate decimal_canonical_inv(d : CanonicalDecimal) {
+  (d.mantissa != 0 || (d.sign == 0 && d.scale == 0)) &&
+  (d.mantissa == 0 || d.sign == 1 || d.sign == -1)
+}
+
+///|
+predicate valid_node_index(idx : Int, node_count : Int) {
+  node_count > 0 && 0 <= idx && idx < node_count
+}

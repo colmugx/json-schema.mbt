@@ -52,9 +52,7 @@ pub fn is_item_evaluated(
   index : Int32,
 ) -> Bool where {
   proof_require: ann_inv(ann) && index >= 0,
-  proof_ensure: result => {
-    result == (ann.all_items || index < ann.prefix_count)
-  },
+  proof_ensure: result => result == (ann.all_items || index < ann.prefix_count),
 } {
   ann.all_items || index < ann.prefix_count
 }
@@ -69,10 +67,7 @@ pub fn resolve_dynamic_ref_target(
 ) -> Int32 where {
   proof_ensure: result => {
     dynamic_ref_post(
-      lexical_target,
-      lexical_has_dynamic_anchor,
-      outermost_dynamic_target,
-      result,
+      lexical_target, lexical_has_dynamic_anchor, outermost_dynamic_target, result,
     )
   },
 } {
@@ -96,14 +91,17 @@ pub fn canonicalize_decimal(
   proof_require: mantissa >= 0,
   proof_ensure: result => {
     decimal_canonical_inv(result) &&
-    (mantissa != 0 || (result.sign == 0 && result.mantissa == 0 && result.scale == 0))
+    (
+      mantissa != 0 ||
+      (result.sign == 0 && result.mantissa == 0 && result.scale == 0)
+    )
   },
 } {
   if mantissa == 0 {
-    { sign: 0, mantissa: 0, scale: 0 }
+    { sign: 0, mantissa: 0, scale: 0, }
   } else {
     let s = if raw_neg { -1 } else { 1 }
-    { sign: s, mantissa, scale }
+    { sign: s, mantissa, scale, }
   }
 }
 
